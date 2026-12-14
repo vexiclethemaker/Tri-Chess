@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Tri-Chess</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);--bg:#fbf7ef;--fg:#2b2a33;--card:#fff;--line:#d9d2c3;--c1:#efe8d8;--c2:#fbf7ef;--mut:#6b6878;--p0:#e5484d;--p1:#3e63dd;--p2:#30a46c}
+html{scroll-padding-top:env(safe-area-inset-top,0px);height:100%}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#17161c;--fg:#f1eee8;--card:#23222b;--line:#3a3946;--c1:#2e2d39;--c2:#24232c;--mut:#a09db0}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#17161c;--fg:#f1eee8;--card:#23222b;--line:#3a3946;--c1:#2e2d39;--c2:#24232c;--mut:#a09db0}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;min-height:100%}
+main{max-width:720px;margin:0 auto;padding:16px}
+h1{font-size:1.7rem;margin:.2em 0}h1 span{color:var(--p0)}h1 b{color:var(--p1)}h1 i{color:var(--p2);font-style:normal}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;margin:12px 0}
+button,input{font:inherit;border-radius:10px;border:1px solid var(--line);padding:10px 14px;background:var(--card);color:var(--fg)}
+button{cursor:pointer;font-weight:600}button.go{background:var(--p1);color:#fff;border-color:transparent}button:disabled{opacity:.45;cursor:default}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0}
+#code{width:7em;text-transform:uppercase;letter-spacing:.2em;text-align:center}
+.big{font-size:2.2rem;letter-spacing:.3em;font-weight:800}
+.chip{display:inline-flex;gap:6px;align-items:center;padding:6px 12px;border-radius:99px;border:2px solid var(--line);font-weight:600}
+.chip.on{box-shadow:0 0 0 3px currentColor}.chip.dead{opacity:.35;text-decoration:line-through}
+.mut{color:var(--mut)}#bd{width:100%;height:auto;max-height:80vh;display:block;touch-action:manipulation}
+#msg{min-height:1.4em;color:var(--p0);font-weight:600}
+</style></head><body><main>
+<h1><span>Tri</span>-<b>Chess</b> <i>♞</i></h1>
+<p class="mut" style="margin-top:0">Circular chess for three. Capture a king to knock a player out. Last king standing wins.</p>
+<div id="msg"></div>
+<section id="lobby" class="card">
+ <div class="row"><input id="name" placeholder="Your name" maxlength="14" value="Player"></div>
+ <div class="row"><button class="go" id="mk" disabled>Create online game</button>
+ <input id="code" placeholder="CODE" maxlength="4"><button id="jn" disabled>Join</button></div>
+ <div class="row"><button id="bt">Play vs 2 bots</button><button id="loc">Pass &amp; play on this device</button></div>
+ <p class="mut" id="note">Connecting to online play…</p>
+</section>
+<section id="game" hidden>
+ <div class="card" id="wait" hidden>
+  <div class="mut">Share this code with your friends</div><div class="big" id="cd"></div>
+  <div class="row" id="seats0"></div>
+  <div class="row"><button class="go" id="st">Start game</button><label class="mut"><input type="checkbox" id="fb" checked onchange="render()"> Fill empty seats with bots</label></div>
+ </div>
+ <div class="row" id="seats"></div>
+ <div id="status" style="font-weight:700"></div><div class="mut" id="last"></div>
+ <svg id="bd" viewBox="0 0 720 720"></svg>
+ <div class="row"><button id="back">Leave game</button></div>
+</section>
+</main>
+<script>
+const N=24,R=6,PC=["var(--p0)","var(--p1)","var(--p2)"],NM=["Red","Blue","Green"],GL={K:"♚",Q:"♛",R:"♜",B:"♝",N:"♞",P:"♟"};
+const api=async(m,c,b)=>{const r=await fetch("/api/game?code="+c,{method:m,headers:{"content-type":"application/json"},body:b?JSON.stringify(b):undefined});if(r.status===404)return null;if(!r.ok)throw new Error(r.status);return r.json()};
+const shim={doc:p=>{const c=p.split("/")[1];return{
+ get:async()=>{const d=await api("GET",c);return{exists:!!d,data:()=>d}},
+ set:async s=>{await api("PUT",c,s)},
+ onSnapshot:(cb,err)=>{let last="",stop=false;const tick=async()=>{if(stop)return;try{const d=await api("GET",c);const j=JSON.stringify(d);if(d&&j!==last){last=j;cb({exists:true,data:()=>d})}}catch(e){err&&err(e)}setTimeout(tick,1200)};tick();return()=>{stop=true}}}}};
+let S=null,mode=null,code=null,unsub=null,sel=null,leg=[],seat=0,db=null,claiming=false;
+const $=id=>document.getElementById(id);
+const me=(()=>{const g=()=>Math.random().toString(36).slice(2,10);try{let v=localStorage.getItem("tc_id");if(!v){v=g();localStorage.setItem("tc_id",v)}return v}catch(e){return g()}})();
+const ix=(r,c)=>r*N+((c%N)+N)%N,copy=o=>JSON.parse(JSON.stringify(o));
+const msg=t=>{$("msg").textContent=t||"";if(t)setTimeout(()=>{if($("msg").textContent===t)$("msg").textContent=""},4000)};
+const nm=()=>($("name").value.trim()||"Player").slice(0,14);
+function fresh(){const b=Array(R*N).fill(""),back="RNBQKBNR";for(let p=0;p<3;p++)for(let i=0;i<8;i++){b[ix(0,p*8+i)]=p+back[i];b[ix(1,p*8+i)]=p+"P"}return{b,turn:0,seats:[null,null,null],alive:[true,true,true],started:false,winner:null,last:"",v:0}}
+function moves(b,r,c){const t=b[ix(r,c)];if(!t)return[];const o=+t[0],k=t[1],out=[];
+ const ok=(rr,cc)=>rr>=0&&rr<R&&(!b[ix(rr,cc)]||+b[ix(rr,cc)][0]!==o);
+ const slide=(dr,dc)=>{let rr=r+dr,cc=c+dc,n=0;while(rr>=0&&rr<R&&n<N-1){const x=b[ix(rr,cc)];if(x){if(+x[0]!==o)out.push(ix(rr,cc));break}out.push(ix(rr,cc));rr+=dr;cc+=dc;n++}};
+ if(k==="P"){if(r+1<R&&!b[ix(r+1,c)]){out.push(ix(r+1,c));if(r===1&&!b[ix(3,c)])out.push(ix(3,c))}
+  if(r+1<R)for(const d of[-1,1]){const x=b[ix(r+1,c+d)];if(x&&+x[0]!==o)out.push(ix(r+1,c+d))}}
+ else if(k==="N"){for(const[a,d]of[[1,2],[2,1],[-1,2],[-2,1],[1,-2],[2,-1],[-1,-2],[-2,-1]])if(ok(r+a,c+d))out.push(ix(r+a,c+d))}
+ else if(k==="K"){for(let a=-1;a<=1;a++)for(let d=-1;d<=1;d++)if((a||d)&&ok(r+a,c+d))out.push(ix(r+a,c+d))}
+ else{if(k!=="B")[[1,0],[-1,0],[0,1],[0,-1]].forEach(d=>slide(...d));if(k!=="R")[[1,1],[1,-1],[-1,1],[-1,-1]].forEach(d=>slide(...d))}
+ return out}
+function apply(s,from,to){const t=s.b[from],cap=s.b[to];s.b[to]=t;s.b[from]="";
+ if(t[1]==="P"&&Math.floor(to/N)===R-1)s.b[to]=t[0]+"Q";
+ let m=NM[+t[0]]+" "+t[1];
+ if(cap&&cap[1]==="K"){const v=+cap[0];s.alive[v]=false;s.b=s.b.map(x=>x&&+x[0]===v?"":x);m+=" took "+NM[v]+"’s king!"}
+ else if(cap)m+=" took "+NM[+cap[0]]+" "+cap[1];
+ const al=s.alive.map((a,i)=>a?i:-1).filter(i=>i>=0);
+ if(al.length===1)s.winner=al[0];else{let n=s.turn;do{n=(n+1)%3}while(!s.alive[n]);s.turn=n}
+ s.last=m;s.v++}
+const mine=()=>S&&S.started&&!S.winner&&S.alive[S.turn]&&(mode==="local"||(S.seats[S.turn]&&S.seats[S.turn].id===me));
+const P=(r,a)=>(360+r*Math.cos(a)).toFixed(1)+" "+(360+r*Math.sin(a)).toFixed(1);
+function draw(){
+ const off=90-(8*seat+3.5)*15,rad=x=>(x+off)*Math.PI/180;let h="";
+ for(let r=0;r<R;r++)for(let c=0;c<N;c++){const ro=330-40*r,ri=ro-40,a0=rad(c*15),a1=rad(c*15+15),i=r*N+c,o=Math.floor(c/8);
+  const d=`M${P(ro,a0)}A${ro} ${ro} 0 0 1 ${P(ro,a1)}L${P(ri,a1)}A${ri} ${ri} 0 0 0 ${P(ri,a0)}Z`;
+  h+=`<path data-i="${i}" d="${d}" style="fill:color-mix(in srgb,${PC[o]} 16%,var(--c${(r+c)%2+1}));stroke:var(--line);stroke-width:1${sel===i?";stroke:#f5b301;stroke-width:4":""}"/>`}
+ for(let k=0;k<3;k++){const a=rad(k*120);h+=`<path d="M${P(90,a)}L${P(330,a)}" style="stroke:var(--fg);stroke-width:3;opacity:.55;pointer-events:none"/>`}
+ for(let i=0;i<R*N;i++){const r=Math.floor(i/N),c=i%N,rm=330-40*r-20,a=rad(c*15+7.5),x=360+rm*Math.cos(a),y=360+rm*Math.sin(a);
+  if(leg.includes(i))h+=S.b[i]?`<circle cx="${x}" cy="${y}" r="17" style="fill:none;stroke:#f5b301;stroke-width:4;pointer-events:none"/>`:`<circle cx="${x}" cy="${y}" r="5" style="fill:#f5b301;pointer-events:none"/>`;
+  const t=S.b[i];if(t)h+=`<text x="${x}" y="${y}" text-anchor="middle" dominant-baseline="central" font-size="27" style="fill:${PC[+t[0]]};stroke:#fff;stroke-width:1.6;paint-order:stroke;pointer-events:none">${GL[t[1]]}\uFE0E</text>`}
+ const w=S.winner;h+=`<circle cx="360" cy="360" r="84" style="fill:var(--card);stroke:var(--line)"/><text x="360" y="352" text-anchor="middle" font-size="30" style="fill:${PC[w!==null?w:S.turn]};font-weight:800">${S.started?NM[w!==null?w:S.turn]:"Tri"}</text><text x="360" y="386" text-anchor="middle" font-size="20" style="fill:var(--mut)">${w!==null?"wins!":S.started?"to move":"Chess"}</text>`;
+ $("bd").innerHTML=h}
+function chips(el){el.innerHTML="";for(let p=0;p<3;p++){const s=document.createElement("span"),u=S.seats[p];s.className="chip"+(S.started&&S.turn===p&&!S.winner?" on":"")+(S.started&&!S.alive[p]?" dead":"");s.style.color=PC[p];
+ const t=document.createElement("span");t.style.color="var(--fg)";t.textContent=mode==="local"?NM[p]:(u?u.name+(u.id===me?" (you)":""):"Empty seat");s.append("● ",t);el.append(s)}}
+function render(){if(!S)return;$("lobby").hidden=true;$("game").hidden=false;
+ const wait=mode==="online"&&!S.started;$("wait").hidden=!wait;$("cd").textContent=code||"";
+ if(wait){chips($("seats0"));$("st").hidden=!(S.seats[0]&&S.seats[0].id===me);$("st").disabled=!$("fb").checked&&S.seats.filter(Boolean).length<2}
+ chips($("seats"));
+ $("status").textContent=S.winner!==null?NM[S.winner]+" wins! 🎉":!S.started?"Waiting for the host to start…":mine()?"Your move — tap a piece":(mode==="local"?"":(S.seats[S.turn]?S.seats[S.turn].name:NM[S.turn])+" is thinking…");
+ $("last").textContent=S.last;draw();botTick()}
+function commit(s){S=s;sel=null;leg=[];render();if(mode==="online")db.doc("games/"+code).set(s).catch(()=>msg("Couldn’t send your move — check your connection."))}
+$("bd").onclick=e=>{const g=e.target.closest("[data-i]");if(!g||!S||!mine())return;const i=+g.dataset.i;
+ if(sel!==null&&leg.includes(i)){const s=copy(S);apply(s,sel,i);commit(s);return}
+ const t=S.b[i];if(t&&+t[0]===S.turn){sel=i;leg=moves(S.b,Math.floor(i/N),i%N)}else{sel=null;leg=[]}draw()};
+const gen=()=>Array.from({length:4},()=>"ABCDEFGHJKLMNPQRSTUVWXYZ"[Math.random()*24|0]).join("");
+async function claim(c){const ref=db.doc("games/"+c),snap=await ref.get();if(!snap.exists)return false;const s=copy(snap.data());
+ if(s.seats.some(x=>x&&x.id===me))return true;const i=s.seats.findIndex(x=>!x);if(i<0||s.started)return false;s.seats[i]={id:me,name:nm()};await ref.set(s);return true}
+function watch(c){code=c;mode="online";unsub&&unsub();
+ unsub=db.doc("games/"+c).onSnapshot(snap=>{if(!snap.exists)return;S=copy(snap.data());seat=Math.max(0,S.seats.findIndex(x=>x&&x.id===me));sel=null;leg=[];render();
+  if(!S.started&&!S.seats.some(x=>x&&x.id===me)&&!claiming){claiming=true;claim(c).catch(()=>{}).finally(()=>claiming=false)}},()=>msg("Lost connection to the game."))}
+$("mk").onclick=async()=>{try{let c;for(let t=0;t<6;t++){c=gen();if(!(await db.doc("games/"+c).get()).exists)break}
+ const s=fresh();s.seats[0]={id:me,name:nm()};await db.doc("games/"+c).set(s);watch(c)}catch(e){msg("Couldn’t create a game.")}};
+$("jn").onclick=async()=>{const c=$("code").value.trim().toUpperCase();if(c.length<4)return msg("Enter the 4-letter code.");
+ try{if(await claim(c))watch(c);else msg("No open game with that code.")}catch(e){msg("Couldn’t join that game.")}};
+$("st").onclick=()=>{const s=copy(S);if($("fb").checked)s.seats=s.seats.map((x,i)=>x||{id:"bot",name:"Bot "+NM[i],bot:true});s.started=true;s.alive=s.seats.map(x=>!!x);s.b=s.b.map(x=>x&&s.alive[+x[0]]?x:"");s.turn=0;s.last="Game on!";commit(s)};
+$("loc").onclick=()=>{mode="local";seat=0;S=fresh();S.started=true;sel=null;leg=[];render()};
+let botT;const VAL={K:100,Q:9,R:5,B:3,N:3,P:1};
+function botMove(s){const p=s.turn,b=s.b;let best=null,bs=-1e9;
+ for(let i=0;i<b.length;i++){const t=b[i];if(!t||+t[0]!==p)continue;
+  for(const j of moves(b,Math.floor(i/N),i%N)){const cap=b[j];let sc=(cap?VAL[cap[1]]*10:0)+Math.random()*2;
+   if(t[1]==="P"){sc+=Math.floor(j/N)*.7;if(Math.floor(j/N)===R-1)sc+=8}
+   const nb=b.slice();nb[j]=t;nb[i]="";let danger=false;
+   for(let k=0;k<nb.length&&!danger;k++){const e=nb[k];if(e&&+e[0]!==p&&moves(nb,Math.floor(k/N),k%N).includes(j))danger=true}
+   if(danger)sc-=VAL[t[1]]*8;
+   if(sc>bs){bs=sc;best=[i,j]}}}
+ return best}
+function botTick(){clearTimeout(botT);if(!S||!S.started||S.winner!==null||!S.alive[S.turn])return;const u=S.seats[S.turn];
+ if(!u||!u.bot||!(mode==="solo"||(mode==="online"&&S.seats[0].id===me)))return;
+ const v=S.v;botT=setTimeout(()=>{if(!S||S.v!==v)return;const m=botMove(S),s=copy(S);
+  if(m)apply(s,m[0],m[1]);else{let n=s.turn;do{n=(n+1)%3}while(!s.alive[n]);s.turn=n;s.v++}commit(s)},800)}
+$("bt").onclick=()=>{mode="solo";seat=0;S=fresh();S.seats=[{id:me,name:nm()},{id:"bot",name:"Bot Blue",bot:true},{id:"bot",name:"Bot Green",bot:true}];S.started=true;sel=null;leg=[];render()};
+$("back").onclick=()=>{clearTimeout(botT);unsub&&unsub();unsub=null;S=null;mode=null;code=null;sel=null;leg=[];$("game").hidden=true;$("lobby").hidden=false};
+(async()=>{db=shim;
+ if(db){$("mk").disabled=$("jn").disabled=false;$("note").textContent="Create a game, then send the 4-letter code (and the site link) to two friends."}
+ else $("note").textContent="Online play isn’t available — pass & play still works."})();
+</script></body></html>
